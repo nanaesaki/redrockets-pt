@@ -120,6 +120,11 @@
       font-size: 0.85rem;
       color: #c00;
       font-weight: bold;
+      line-height: 1.5;
+    }
+    .sub-info {
+      font-size: 0.8rem;
+      color: #555;
     }
     /* 管理モーダル・エリア */
     .modal {
@@ -239,9 +244,40 @@
       font-weight: bold;
       color: var(--primary);
     }
+    /* アプリ内通知・確認ダイアログ（alert/confirm代替） */
+    .toast-msg {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #333;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      z-index: 300;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+      display: none;
+    }
+    .confirm-box {
+      margin-top: 8px;
+      padding: 10px;
+      background: #fff8e6;
+      border: 1px solid #ffd591;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      display: none;
+    }
+    .confirm-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
   </style>
 </head>
 <body>
+
+  <div id="toastMsg" class="toast-msg"></div>
 
   <h1>🚀 グッズ・ポイント電卓</h1>
 
@@ -269,6 +305,7 @@
     <div id="targetResult" class="target-result">
       目標まで：あと 0 pt（グッズで約 0 円必要）
     </div>
+    <div id="pointBreakdown" class="sub-info" style="margin-top:6px; line-height:1.5;"></div>
   </div>
 
   <!-- グッズリスト -->
@@ -298,7 +335,14 @@
         <button class="btn-primary" onclick="addGoods()">追加する</button>
       </div>
 
-      <button class="btn-secondary" onclick="resetToDefault()">初期グッズに戻す</button>
+      <button class="btn-secondary" onclick="showResetConfirm()">初期グッズに戻す</button>
+      <div id="resetConfirmBox" class="confirm-box">
+        <div>グッズ一覧を初期状態に戻しますか？（現在の個数や追加したアイテムはリセットされます）</div>
+        <div class="confirm-actions">
+          <button class="btn-danger" style="flex:1; padding:6px;" onclick="executeResetToDefault()">リセットする</button>
+          <button class="btn-secondary" style="flex:1; margin-top:0;" onclick="hideResetConfirm()">キャンセル</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -315,6 +359,7 @@
   </div>
 
   <script>
+    // 初期グッズデータ
     const defaultGoods = [
       { name: "タオル", price: 2800 },
       { name: "ミニタオル", price: 800 },
@@ -328,24 +373,39 @@
 
     let goodsData = [];
 
+    // トースト通知表示
+    function showToast(message) {
+      const toast = document.getElementById("toastMsg");
+      toast.innerText = message;
+      toast.style.display = "block";
+      setTimeout(() => {
+        toast.style.display = "none";
+      }, 2500);
+    }
+
     // LocalStorageから読み込み、なければデフォルトを使用
     function loadGoods() {
-      const saved = localStorage.getItem("redrockets_goods_data");
-      if (saved) {
-        try {
+      try {
+        const saved = localStorage.getItem("redrockets_goods_data");
+        if (saved) {
           goodsData = JSON.parse(saved);
-        } catch (e) {
+        } else {
           goodsData = defaultGoods.map(g => ({ ...g, count: 0 }));
         }
-      } else {
+      } catch (e) {
         goodsData = defaultGoods.map(g => ({ ...g, count: 0 }));
       }
     }
 
     function saveGoods() {
-      localStorage.setItem("redrockets_goods_data", JSON.stringify(goodsData));
+      try {
+        localStorage.setItem("redrockets_goods_data", JSON.stringify(goodsData));
+      } catch (e) {
+        // ストレージ制限時のフォールバック
+      }
     }
 
+    // グッズ一覧を描画
     function renderGoods() {
       const container = document.getElementById("goodsList");
       container.innerHTML = "";
@@ -367,13 +427,15 @@
       });
     }
 
+    // 個数の増減
     function updateCount(index, delta) {
-      goodsData[index].count = Math.max(0, goodsData[index].count + delta);
+      goodsData[index].count = Math.max(0, (goodsData[index].count || 0) + delta);
       saveGoods();
       renderGoods();
       calculate();
     }
 
+    // ポイント・金額の再計算
     function calculate() {
       let goodsTotal = 0;
       goodsData.forEach(item => {
@@ -393,23 +455,36 @@
 
       const currentPt = parseInt(document.getElementById("currentPt").value) || 0;
       const targetPt = parseInt(document.getElementById("targetPt").value) || 0;
-      const neededPt = targetPt - (currentPt + totalEarned);
+      const projectedTotalPt = currentPt + totalEarned;
+      const neededPt = targetPt - projectedTotalPt;
 
       const targetBox = document.getElementById("targetResult");
       if (neededPt <= 0) {
         targetBox.style.background = "#e6ffe6";
         targetBox.style.color = "#008000";
-        targetBox.innerText = "🎉 目標ポイント達成！";
+        targetBox.innerText = `🎉 目標ポイント達成！（搭乗・飲食・グッズ反映後の到達見込み：${projectedTotalPt.toLocaleString()} pt）`;
       } else {
         targetBox.style.background = "#fff0f0";
         targetBox.style.color = "#c00";
-        const neededYen = Math.ceil(neededPt / 10) * 1000;
-        targetBox.innerText = `目標まで：あと ${neededPt} pt（グッズあと約 ¥${neededYen.toLocaleString()} 購入必要）`;
+        // 搭乗・飲食・現在のグッズ分を反映した後の不足ptを、グッズ(1,000円=10pt)で補う場合の目安金額
+        const neededGoodsYen = Math.ceil(neededPt / 10) * 1000;
+        targetBox.innerHTML =
+          `目標まで（搭乗・飲食・グッズ反映後）：あと <strong>${neededPt.toLocaleString()} pt</strong><br>` +
+          `👉 グッズでさらに補う目安：<strong>約 ¥${neededGoodsYen.toLocaleString()}</strong>（1,000円ごとに10pt換算）`;
+      }
+
+      const breakdownEl = document.getElementById("pointBreakdown");
+      if (breakdownEl) {
+        breakdownEl.innerHTML =
+          `シミュレーション内訳：所持 ${currentPt.toLocaleString()}pt` +
+          ` ＋ 搭乗 ${checkinPt.toLocaleString()}pt ＋ 飲食 ${foodPt.toLocaleString()}pt ＋ グッズ ${goodsPt.toLocaleString()}pt` +
+          ` ＝ <strong>到達見込み ${projectedTotalPt.toLocaleString()}pt</strong>（目標 ${targetPt.toLocaleString()}pt）`;
       }
     }
 
     // モーダル操作
     function openModal() {
+      hideResetConfirm();
       renderEditList();
       document.getElementById("editModal").style.display = "flex";
     }
@@ -458,7 +533,7 @@
       const price = parseInt(priceInput.value);
 
       if (!name || isNaN(price)) {
-        alert("グッズ名と正しい金額を入力してください。");
+        showToast("グッズ名と正しい金額を入力してください。");
         return;
       }
 
@@ -467,14 +542,23 @@
       nameInput.value = "";
       priceInput.value = "";
       renderEditList();
+      showToast("グッズを追加しました");
     }
 
-    function resetToDefault() {
-      if (confirm("グッズ一覧を初期状態に戻しますか？（現在の個数や追加したアイテムはリセットされます）")) {
-        goodsData = defaultGoods.map(g => ({ ...g, count: 0 }));
-        saveGoods();
-        renderEditList();
-      }
+    function showResetConfirm() {
+      document.getElementById("resetConfirmBox").style.display = "block";
+    }
+
+    function hideResetConfirm() {
+      document.getElementById("resetConfirmBox").style.display = "none";
+    }
+
+    function executeResetToDefault() {
+      goodsData = defaultGoods.map(g => ({ ...g, count: 0 }));
+      saveGoods();
+      renderEditList();
+      hideResetConfirm();
+      showToast("初期グッズに戻しました");
     }
 
     // 初期化実行
